@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# YELDA local environment, engine and work folders
+.yelda-venv/
+.realesrgan-ncnn/
+*_work/
+*.part
+*.part.mkv
+*.assembling.mkv
+
+# Generated outputs
+*_16k.png
+*_px_smart.mkv
+*_px.mkv
