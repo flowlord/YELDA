@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -266,7 +267,18 @@ def load_probe(ffmpeg: str, source: Path, fps_override: str | None):
         info = next(reader)
     finally:
         reader.close()
-    width, height = (int(x) for x in info['size'])
+    # Probe the actual autorotated decoded frame, not the coded dimensions.
+    # Phone MOV/MP4 files often store portrait orientation as display metadata.
+    probe = subprocess.run(
+        [ffmpeg, '-nostdin', '-hide_banner', '-i', str(source),
+         '-map', '0:v:0', '-an', '-frames:v', '1', '-vf', 'showinfo',
+         '-f', 'null', '-'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        text=True, errors='replace', timeout=60)
+    match = re.search(r'\bs:(\d+)x(\d+)\b', probe.stderr)
+    if probe.returncode or not match:
+        raise RuntimeError('Cannot probe decoded video orientation: ' + probe.stderr[-1000:])
+    width, height = map(int, match.groups())
     if width <= 0 or height <= 0:
         raise RuntimeError('Invalid video dimensions.')
     duration = float(info.get('duration') or 0)
