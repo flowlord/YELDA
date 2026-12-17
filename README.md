@@ -44,6 +44,16 @@ Most AI upscalers need a CUDA-only stack, a multi-gigabyte PyTorch install, or a
 | Constant frame rate output | n/a | Yes (VFR converted to CFR) |
 | Encoders | n/a | VP9, HEVC via NVENC, or lossless FFV1 |
 
+## Desktop application
+
+Run `python yelda_gui.py` (Windows: `py -3.11 yelda_gui.py`). Tkinter is included with standard Windows Python; Linux may require python3-tk.
+
+Choose Image or Video, browse for a local file, select 4K / 8K / 16K and a processing preset, then click Start upscale. No cloud upload is performed. Output is saved beside the source as PNG or MKV without overwriting existing files.
+
+Portrait 9:16 targets are 2160x3840, 4320x7680 and 8640x15360. Other aspect ratios are preserved. Video probing follows FFmpeg's decoded rotation metadata.
+
+Fast uses one AI pass for images and faster/lower-quality VP9 encoding for videos. Balanced is the default. Quality uses up to two AI passes for images and higher-quality VP9 encoding for videos. Automatic hardware encoding may use different speed settings. CPU mode uses Lanczos without AI. 16K video uses VP9 with smaller chunks; codec and hardware limitations still apply.
+
 ## Quick start
 
 ### Windows (recommended)
