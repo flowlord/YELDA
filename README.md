@@ -4,14 +4,11 @@ Branche NVIDIA pour une RTX A4500 ou une carte compatible CUDA FP16, NVDEC et NV
 
 ## Installation Windows
 
-Installer Python 3.11 avec Tk, un pilote NVIDIA récent et une distribution FFmpeg avec ffprobe, les décodeurs CUVID et hevc_nvenc dans le PATH. Dans PowerShell, depuis le dépôt, utiliser par exemple les roues CUDA 12.6 ci-dessous ou choisir la version compatible avec le pilote sur [PyTorch](https://pytorch.org/get-started/locally/).
+1. Installer Python 3.11 64 bits avec Tcl/Tk et le lanceur Python, puis un pilote NVIDIA récent compatible CUDA 12.6.
+2. Extraire le ZIP et double-cliquer sur **installation.bat** dans le dossier de YELDA. Le premier lancement crée .yelda-venv, installe PyTorch CUDA et les dépendances, puis vérifie un calcul FP16 sur le GPU avant d’ouvrir l’interface. Prévoir plusieurs Go de téléchargement.
+3. Utiliser **installation.bat** à chaque lancement pour garder le même Python. Un double-clic direct sur yelda_gui.py peut utiliser un autre Python sans PyTorch.
 
-```powershell
-py -3.11 -m venv .yelda-venv
-.\.yelda-venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
-.\.yelda-venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.yelda-venv\Scripts\python.exe yelda_gui.py
-```
+Pour les vidéos, installer également FFmpeg et ffprobe dans le PATH avec les décodeurs CUVID et hevc_nvenc. Les images fonctionnent sans FFmpeg.
 
 Le premier agrandissement télécharge les poids officiels de [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) de Xintao Wang et collaborateurs. Un fichier local .pth x4 de confiance peut aussi être sélectionné. Les anciens exécutables Vulkan sont incompatibles. [Spandrel](https://github.com/chaiNNer-org/spandrel) charge les modèles. [FFmpeg](https://ffmpeg.org/) est installé séparément.
 
