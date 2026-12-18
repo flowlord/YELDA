@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from gpu import Upscaler, require_cuda
 from upscale_video_16k import decoder_options, target_dimensions
@@ -11,6 +11,20 @@ from yelda_gui import build_command
 
 
 class GPUOnly(unittest.TestCase):
+    def test_load_downloaded_model(self):
+        torch = Mock()
+        torch.cuda.get_device_name.return_value = 'Mock GPU'
+        torch.hub.load_state_dict_from_url.return_value = {'params_ema': {'weight': 1}}
+        loader = Mock()
+        load = loader.return_value.load_from_state_dict
+        load.return_value = SimpleNamespace(scale=4, input_channels=3, output_channels=3, model=Mock())
+        with patch.dict('sys.modules', {'torch': torch, 'spandrel': SimpleNamespace(ModelLoader=loader)}):
+            gpu = Upscaler('realesrgan-x4plus', 0)
+            gpu.load()
+        loader.assert_called_once_with(device='cuda:0')
+        load.assert_called_once_with({'weight': 1})
+        self.assertIs(gpu.model, load.return_value.model.eval.return_value.to.return_value)
+
     def test_no_cuda(self):
         with self.assertRaisesRegex(RuntimeError, 'CUDA required'):
             require_cuda(SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)))

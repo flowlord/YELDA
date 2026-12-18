@@ -19,7 +19,6 @@ class Upscaler:
     def __init__(self, model, tile, weights=None):
         import torch
         require_cuda(torch)
-        from spandrel import ModelLoader
         self.torch = torch
         self.tile = tile
         self.model = None
@@ -27,6 +26,8 @@ class Upscaler:
         self.weights = weights
 
     def load(self):
+        from spandrel import ModelLoader
+
         torch = self.torch
         if self.weights:
             state = torch.load(Path(self.weights), map_location='cpu', weights_only=True)
