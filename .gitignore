@@ -14,3 +14,4 @@ __pycache__/
 *_16k.png
 *_px_smart.mkv
 *_px.mkv
+.yelda-ffmpeg/

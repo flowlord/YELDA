@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from video_tools import find_ffmpeg
 from gpu import MODELS, Upscaler
 
 
@@ -135,6 +136,23 @@ def read_frame(stream, bytecount: int) -> bytes | None:
     return b''.join(blocks)
 
 
+def tile_options(width, height):
+    if max(width, height) <= 8192:
+        return []
+    # Even seams keep all four HEVC frames aligned for 4:2:0.
+    x, y = width // 4 * 2, height // 4 * 2
+    graph = ['[0:v]split=4[a][b][c][d]']
+    opts = []
+    for i, label in enumerate(('Top left', 'Top right', 'Bottom left', 'Bottom right')):
+        left, top = (x if i % 2 else 0), (y if i >= 2 else 0)
+        w, h = (width - x if left else x), (height - y if top else y)
+        if min(w, h) < 160:
+            raise ValueError('16K aspect ratio too extreme for four NVENC tracks.')
+        graph.append(f'[{"abcd"[i]}]crop={w}:{h}:{left}:{top}[q{i}]')
+        opts.extend(['-map', f'[q{i}]', f'-metadata:s:v:{i}', f'title={label}'])
+    return ['-filter_complex', ';'.join(graph), *opts]
+
+
 def encode_one(job, destination):
     args = job['args']
     partial = destination.with_suffix('.part.mkv')
@@ -143,7 +161,8 @@ def encode_one(job, destination):
     preset = f'p{7 - args.encoder_speed}'
     cmd = [job['ffmpeg'], '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
            '-f', 'rawvideo', '-pix_fmt', 'rgb0', '-video_size', f'{width}x{height}',
-           '-framerate', job['fps'], '-i', 'pipe:0', '-an', '-c:v', 'hevc_nvenc',
+           '-framerate', job['fps'], '-i', 'pipe:0', '-an', *tile_options(width, height),
+           '-c:v', 'hevc_nvenc',
            '-gpu', '0', '-preset', preset, '-tune', 'hq', '-rc', 'vbr',
            '-cq', str(args.quality), '-b:v', '0', '-f', 'matroska', str(partial)]
     try:
@@ -212,7 +231,7 @@ def concat_and_mux(ffmpeg: str, segments: Path, source: Path, final: Path,
     # Video and audio are stream-copied: the video is encoded only once.
     cmd = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'warning', '-y',
            '-f', 'concat', '-safe', '0', '-i', str(playlist), '-i', str(source),
-           '-map', '0:v:0', '-map', '1:a?', '-map_metadata', '1',
+           '-map', '0:v', '-map', '1:a?', '-map_metadata', '1',
            '-c:v', 'copy', '-c:a', 'copy', '-t', f'{sum(segment_counts) / fps_value:.6f}',
            '-f', 'matroska', str(tmpfinal)]
     log_file = segments / 'assembly.log'
@@ -236,13 +255,13 @@ def run_smart(args):
         raise ValueError('The output file cannot replace the source file.')
     final.parent.mkdir(parents=True, exist_ok=True)
     gpu = Upscaler(args.model, args.tile, args.weights)
-    ffmpeg = shutil.which(args.ffmpeg or 'ffmpeg')
-    if not ffmpeg:
-        raise RuntimeError('Install FFmpeg and ffprobe with NVDEC and NVENC support.')
+    ffmpeg = find_ffmpeg(args.ffmpeg)
     codec = 'hevc_nvenc'
     w, h, duration, fps = load_probe(ffmpeg, source, args.fps)
     fpfloat = fps_fraction(fps)
     target_w, target_h = target_dimensions(w, h, args.long_edge)
+    if tile_options(target_w, target_h):
+        say('[WARNING] Experimental 16K MKV with four quadrant tracks. Requires 2x2 composition.')
     say(f'[VIDEO] {w}x{h} @ {fps} fps | metadata duration: {human(duration)}')
     say(f'[OUTPUT] {target_w}x{target_h} | {codec} | workers=1 '
         f'| {args.chunk_frames} frames/segment')
@@ -416,8 +435,8 @@ def main():
     parser.add_argument('--quality', type=int, default=27)
     parser.add_argument('--encoder-speed', type=int, default=5)
     args = parser.parse_args()
-    if not 128 <= args.long_edge <= 8192:
-        parser.error('--long-edge must be between 128 and 8192.')
+    if not 128 <= args.long_edge <= 15360:
+        parser.error('--long-edge must be between 128 and 15360.')
     if not 1 <= args.chunk_frames <= 240:
         parser.error('--chunk-frames must be between 1 and 240.')
     if args.tile not in (0,) and args.tile < 32:

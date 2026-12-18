@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from gpu import Upscaler, require_cuda
-from upscale_video_16k import decoder_options, target_dimensions
+from upscale_video_16k import decoder_options, target_dimensions, tile_options
 from yelda_gui import build_command
 
 
@@ -30,8 +30,11 @@ class GPUOnly(unittest.TestCase):
             require_cuda(SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)))
 
     def test_video_limit(self):
-        with self.assertRaises(ValueError):
-            build_command('Video', 'in', 'out', '16K', 'Quality')
+        cmd = build_command('Video', 'in', 'out', '16K', 'Quality')
+        self.assertIn('15360', cmd)
+        self.assertEqual(tile_options(7680, 4320), [])
+        self.assertEqual(tile_options(15360, 8640).count('-map'), 4)
+        self.assertIn('crop=4322:7680:4320:7680', tile_options(8642, 15360)[1])
         self.assertEqual(target_dimensions(1080, 1920, 7680), (4320, 7680))
 
     def test_cli_guards(self):

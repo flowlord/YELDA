@@ -18,8 +18,6 @@ def build_command(kind, source, output, resolution, mode, engine=""):
     cmd = [sys.executable, "-u", str(ROOT / script), str(source),
            "--output", str(output), "--long-edge", str(RESOLUTIONS[resolution])]
     if video:
-        if resolution == "16K":
-            raise ValueError("NVENC video is limited to 8K.")
         quality, speed = {"Fast": (29, 5), "Balanced": (23, 3), "Quality": (18, 0)}[mode]
         cmd += ["--quality", str(quality), "--encoder-speed", str(speed), "--chunk-frames", "48"]
     elif mode == "Quality":
@@ -48,7 +46,7 @@ class App:
         panel = ttk.Frame(root, padding=24)
         panel.pack(fill="both", expand=True)
         ttk.Label(panel, text="YELDA", font=("TkDefaultFont", 26, "bold")).pack(anchor="w")
-        ttk.Label(panel, text="NVIDIA CUDA · FP16 · HEVC NVENC up to 8K").pack(anchor="w", pady=(0, 16))
+        ttk.Label(panel, text="NVIDIA CUDA · FP16 · HEVC NVENC · 16K tiled").pack(anchor="w", pady=(0, 16))
         for label, variable, values in [
             ("Media", self.kind, ("Image", "Video")),
             ("Resolution · longest edge", self.resolution, tuple(RESOLUTIONS)),
@@ -61,9 +59,6 @@ class App:
                 button = ttk.Radiobutton(row, text=value, value=value, variable=variable,
                     command=self.change_kind if variable is self.kind else None)
                 button.pack(side="left", padx=(0, 12))
-                if value == "16K":
-                    self.image_only = button
-                    button.configure(state="disabled")
                 self.controls.append(button)
         row = ttk.Frame(panel)
         row.pack(fill="x", pady=6)
@@ -89,13 +84,6 @@ class App:
 
     def change_kind(self):
         self.source.set("")
-        self.update_resolution()
-
-    def update_resolution(self):
-        video = self.kind.get() == "Video"
-        self.image_only.configure(state="disabled" if video else "normal")
-        if video and self.resolution.get() == "16K":
-            self.resolution.set("8K")
 
     def browse(self):
         patterns = "*.mp4 *.mkv *.mov *.webm *.avi *.m4v" if self.kind.get() == "Video" else "*.png *.jpg *.jpeg *.webp *.bmp *.tiff"
@@ -114,8 +102,16 @@ class App:
             messagebox.showerror("YELDA", "Choose a valid source file.")
             return
         resolution = self.resolution.get()
-        if resolution == "16K" and not messagebox.askyesno("16K", "16K requires substantial RAM, disk space and time. Codec support is not guaranteed. Continue?"):
-            return
+        if resolution == "16K":
+            warning = "16K requires substantial memory, disk space and time."
+            if self.kind.get() == "Video":
+                warning += ("\n\nNVENC cannot encode a single 16K frame on the RTX A4500. "
+                            "This experimental MKV contains four synchronized HEVC tracks "
+                            "(top left, top right, bottom left, bottom right). "
+                            "Most players show only one quarter. A 2x2 compositor and four "
+                            "NVENC sessions are required for this workflow.")
+            if not messagebox.askyesno("16K", warning + "\n\nContinue?", default="no"):
+                return
         suffix = ".mkv" if self.kind.get() == "Video" else ".png"
         output = source.with_name(source.stem + "_YELDA_" + resolution + suffix)
         index = 1
@@ -167,7 +163,6 @@ class App:
                 self.progress.stop()
                 for control in self.controls:
                     control.configure(state="normal")
-                self.update_resolution()
                 if value == 0 and self.output.is_file() and self.output.stat().st_size:
                     self.status.set("Completed: " + self.output.name)
                     self.open.configure(state="normal")

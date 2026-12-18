@@ -44,12 +44,10 @@ if errorlevel 1 goto failed
 :gpu
 "%PY%" -c "import torch, torchvision, spandrel, numpy, PIL; from gpu import require_cuda; require_cuda(torch); x=torch.ones((16,16),device='cuda:0',dtype=torch.float16); print('Test CUDA FP16', (x @ x)[0,0].item())"
 if errorlevel 1 goto cuda_failed
-where ffmpeg.exe >nul 2>&1
-if errorlevel 1 goto video_warning
-where ffprobe.exe >nul 2>&1
+"%PY%" video_tools.py
 if not errorlevel 1 goto launch
-:video_warning
-echo Video indisponible sans FFmpeg et ffprobe dans le PATH. Les images restent accessibles.
+echo Installation FFmpeg impossible. Seules les images restent accessibles.
+pause
 :launch
 echo Lancement de YELDA...
 "%PY%" yelda_gui.py
