@@ -17,18 +17,15 @@ def build_command(kind, source, output, resolution, mode, engine=""):
     script = "upscale_video_16k.py" if video else "upscale_image_16k.py"
     cmd = [sys.executable, "-u", str(ROOT / script), str(source),
            "--output", str(output), "--long-edge", str(RESOLUTIONS[resolution])]
-    if mode == "CPU (no AI)":
-        cmd += ["--cpu-only"]
     if video:
-        quality, speed = {"Fast": (32, 5), "Balanced": (27, 4),
-                          "Quality": (18, 2), "CPU (no AI)": (27, 5)}[mode]
-        cmd += ["--quality", str(quality), "--encoder-speed", str(speed),
-                "--workers", "1", "--chunk-frames", "4" if resolution == "16K" else "12",
-                "--codec", "vp9" if resolution == "16K" else "auto"]
+        if resolution == "16K":
+            raise ValueError("NVENC video is limited to 8K.")
+        quality, speed = {"Fast": (29, 5), "Balanced": (23, 3), "Quality": (18, 0)}[mode]
+        cmd += ["--quality", str(quality), "--encoder-speed", str(speed), "--chunk-frames", "48"]
     elif mode == "Quality":
         cmd += ["--passes", "2"]
-    if engine and mode != "CPU (no AI)":
-        cmd += ["--engine", engine]
+    if engine:
+        cmd += ["--weights", engine]
     return cmd
 
 
@@ -51,11 +48,11 @@ class App:
         panel = ttk.Frame(root, padding=24)
         panel.pack(fill="both", expand=True)
         ttk.Label(panel, text="YELDA", font=("TkDefaultFont", 26, "bold")).pack(anchor="w")
-        ttk.Label(panel, text="Local AI upscaling · Landscape & portrait").pack(anchor="w", pady=(0, 16))
+        ttk.Label(panel, text="NVIDIA CUDA · FP16 · HEVC NVENC up to 8K").pack(anchor="w", pady=(0, 16))
         for label, variable, values in [
             ("Media", self.kind, ("Image", "Video")),
             ("Resolution · longest edge", self.resolution, tuple(RESOLUTIONS)),
-            ("Processing", self.mode, ("Fast", "Balanced", "Quality", "CPU (no AI)"))
+            ("Processing", self.mode, ("Fast", "Balanced", "Quality"))
         ]:
             ttk.Label(panel, text=label).pack(anchor="w")
             row = ttk.Frame(panel)
@@ -64,6 +61,9 @@ class App:
                 button = ttk.Radiobutton(row, text=value, value=value, variable=variable,
                     command=self.change_kind if variable is self.kind else None)
                 button.pack(side="left", padx=(0, 12))
+                if value == "16K":
+                    self.image_only = button
+                    button.configure(state="disabled")
                 self.controls.append(button)
         row = ttk.Frame(panel)
         row.pack(fill="x", pady=6)
@@ -71,7 +71,7 @@ class App:
         browse = ttk.Button(row, text="Upload / Browse", command=self.browse)
         browse.pack(side="left", padx=(8, 0))
         self.controls.append(browse)
-        engine = ttk.Button(panel, text="Optional: select installed AI engine", command=self.choose_engine)
+        engine = ttk.Button(panel, text="Optional: select x4 model weights (.pth)", command=self.choose_engine)
         engine.pack(anchor="w")
         self.controls.append(engine)
         self.start = ttk.Button(panel, text="Start upscale", command=self.run)
@@ -89,6 +89,13 @@ class App:
 
     def change_kind(self):
         self.source.set("")
+        self.update_resolution()
+
+    def update_resolution(self):
+        video = self.kind.get() == "Video"
+        self.image_only.configure(state="disabled" if video else "normal")
+        if video and self.resolution.get() == "16K":
+            self.resolution.set("8K")
 
     def browse(self):
         patterns = "*.mp4 *.mkv *.mov *.webm *.avi *.m4v" if self.kind.get() == "Video" else "*.png *.jpg *.jpeg *.webp *.bmp *.tiff"
@@ -97,7 +104,7 @@ class App:
             self.source.set(path)
 
     def choose_engine(self):
-        path = filedialog.askopenfilename(title="Select Real-ESRGAN executable")
+        path = filedialog.askopenfilename(title="Select Real-ESRGAN x4 weights (.pth)")
         if path:
             self.engine.set(path)
 
@@ -160,6 +167,7 @@ class App:
                 self.progress.stop()
                 for control in self.controls:
                     control.configure(state="normal")
+                self.update_resolution()
                 if value == 0 and self.output.is_file() and self.output.stat().st_size:
                     self.status.set("Completed: " + self.output.name)
                     self.open.configure(state="normal")

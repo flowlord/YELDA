@@ -1,25 +1,5 @@
 #!/usr/bin/env python3
-"""YELDA video upscaler: AI super-resolution up to 16K with Real-ESRGAN (NCNN/Vulkan) + FFmpeg.
-
-Features:
-  * Real-time ETA and progress, measured from the actual pipeline speed.
-  * Exact frame-count chunks (no approximate seeking), encoded independently.
-  * Resumable: completed chunks are kept in the work folder and reused.
-  * Optional parallel GPU workers (--workers).
-  * Constant frame rate output (variable frame rate sources are converted to CFR).
-  * Source audio is copied losslessly into the final MKV.
-
-Examples:
-    python upscale_video_16k.py input.mp4 --workers 2
-    python upscale_video_16k.py input.mp4 --long-edge 7680 --model realesr-animevideov3
-    python upscale_video_16k.py input.mp4 --max-frames 60 --long-edge 3840   # quick test
-
-Windows (Python 3.11):
-    py -3.11 upscale_video_16k.py input.mp4 --workers 2
-
-16K encoding is extreme and not supported by every codec, player or FFmpeg build.
-For practical tests start with --long-edge 3840 --max-frames 30.
-"""
+"""CUDA Real-ESRGAN with NVDEC and NVENC."""
 from __future__ import annotations
 
 import argparse
@@ -28,168 +8,28 @@ import fractions
 import hashlib
 import json
 import math
-import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
-import urllib.request
-import venv
-import zipfile
-
-ROOT = Path(__file__).resolve().parent
-VENV = ROOT / '.yelda-venv'
-ENGINE_DIR = ROOT / '.realesrgan-ncnn'
-MODELS = ('realesrgan-x4plus', 'realesrnet-x4plus',
-          'realesrgan-x4plus-anime', 'realesr-animevideov3')
-ENGINE_URLS = (
-    ('https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/'
-     'realesrgan-ncnn-vulkan-20220424-windows.zip', None),
-    ('https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases/download/v0.2.0/'
-     'realesrgan-ncnn-vulkan-v0.2.0-windows.zip',
-     '1bbbdb12d470af80b035c773682e144c6c2f6ece9210832a289af0a48ce3fa9a'),
-)
+from gpu import MODELS, Upscaler
 
 
 def say(message: str) -> None:
     print(message, flush=True)
 
 
-def venv_py() -> Path:
-    return VENV / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-
-
-def bootstrap(argv: list[str]) -> bool:
-    """Re-run the script inside the dedicated virtual environment; return True when inside it."""
-    if Path(sys.prefix).resolve() != VENV.resolve():
-        if not venv_py().is_file():
-            say('[INIT] Creating virtual environment .yelda-venv ...')
-            venv.EnvBuilder(with_pip=True).create(VENV)
-        subprocess.check_call([str(venv_py()), str(Path(__file__).resolve()), *argv])
-        return False
-    missing = []
-    for module, pip_name in [('PIL', 'Pillow>=10,<13'),
-                             ('imageio_ffmpeg', 'imageio-ffmpeg>=0.6,<1')]:
-        try:
-            __import__(module)
-        except ImportError:
-            missing.append(pip_name)
-    if missing:
-        say('[INIT] Dependencies: ' + ', '.join(missing))
-        subprocess.check_call([str(venv_py()), '-m', 'pip', 'install', *missing])
-    return True
-
-
-def fetch_zip(url: str, target: Path, expected_hash: str | None) -> None:
-    partial = target.with_suffix('.part')
-    partial.unlink(missing_ok=True)
-    digest = hashlib.sha256()
-    try:
-        req = urllib.request.Request(url, headers={'User-Agent': 'yelda-upscaler/1.0'})
-        with urllib.request.urlopen(req, timeout=90) as response, open(partial, 'wb') as out:
-            while True:
-                block = response.read(1024 * 1024)
-                if not block:
-                    break
-                digest.update(block)
-                out.write(block)
-        if expected_hash and digest.hexdigest().lower() != expected_hash:
-            raise RuntimeError('SHA256 mismatch: engine archive rejected.')
-        if not zipfile.is_zipfile(partial):
-            raise RuntimeError('Invalid engine archive.')
-        partial.replace(target)
-    finally:
-        partial.unlink(missing_ok=True)
-
-
-def unpack_safe(path: Path, destination: Path) -> None:
-    destination = destination.resolve()
-    with zipfile.ZipFile(path) as archive:
-        for member in archive.infolist():
-            resolved = (destination / member.filename).resolve()
-            if not resolved.is_relative_to(destination):
-                raise RuntimeError('Illegal path inside the engine archive.')
-        archive.extractall(destination)
-
-
-def locate_engine(root: Path, model: str) -> tuple[Path, Path]:
-    if root.is_file():
-        exe = root
-        folder = root.parent
-    else:
-        folder = root
-        executable_names = ('realesrgan-ncnn-vulkan.exe', 'realesrgan-ncnn-vulkan')
-        exes = sorted(p for p in folder.rglob('*') if p.name in executable_names and p.is_file())
-        if not exes:
-            raise FileNotFoundError('NCNN Vulkan executable not found.')
-        exe = exes[0]
-    for param in sorted(folder.rglob(model + '.param')):
-        if (param.parent / (model + '.bin')).is_file():
-            return exe, param.parent
-    raise FileNotFoundError(f'Model weights for {model} not found.')
-
-
-def engine_for(model: str, path_override: str | None) -> tuple[Path, Path]:
-    if path_override:
-        return locate_engine(Path(path_override).expanduser().resolve(), model)
-    try:
-        return locate_engine(ENGINE_DIR, model)
-    except FileNotFoundError:
-        pass
-    if os.name != 'nt':
-        raise RuntimeError('On Linux/macOS, install NCNN yourself and pass --engine.')
-    ENGINE_DIR.mkdir(parents=True, exist_ok=True)
-    archive_path = ENGINE_DIR / 'ncnn_official.zip'
-    failures = []
-    for url, expected_hash in ENGINE_URLS:
-        try:
-            say('[INIT] Downloading the official NCNN Vulkan engine ...')
-            fetch_zip(url, archive_path, expected_hash)
-            unpack_safe(archive_path, ENGINE_DIR)
-            archive_path.unlink(missing_ok=True)
-            return locate_engine(ENGINE_DIR, model)
-        except Exception as err:
-            failures.append(str(err))
-            archive_path.unlink(missing_ok=True)
-    raise RuntimeError('Could not install NCNN Vulkan: ' + '; '.join(failures))
-
-
-def encoder_available(ffmpeg: str, codec: str) -> bool:
-    needed = {'vp9': 'libvpx-vp9', 'ffv1': 'ffv1',
-              'hevc_nvenc': 'hevc_nvenc'}[codec]
-    result = subprocess.run([ffmpeg, '-hide_banner', '-encoders'],
-                            text=True, capture_output=True, check=True)
-    return any(line.split()[1:2] == [needed]
-               for line in result.stdout.splitlines() if line.strip().startswith('V'))
-
-
-def choose_ffmpeg(args, bundled: str) -> tuple[str, str]:
-    """Prefer NVENC when requested, or in auto mode at 8K or below."""
-    candidates = []
-    if args.ffmpeg:
-        ffpath = Path(args.ffmpeg).expanduser().resolve()
-        if not ffpath.is_file():
-            raise FileNotFoundError(f'--ffmpeg not found: {ffpath}')
-        candidates = [str(ffpath)]
-    else:
-        local = shutil.which('ffmpeg')
-        candidates = ([local] if local else []) + [bundled]
-    nvidia_smi = shutil.which('nvidia-smi')
-    nvidia_detected = bool(nvidia_smi and subprocess.run(
-        [nvidia_smi, '-L'], capture_output=True, timeout=10).returncode == 0)
-    if args.codec == 'auto' and args.long_edge <= 8192 and nvidia_detected:
-        for binary in candidates:
-            if encoder_available(binary, 'hevc_nvenc'):
-                return binary, 'hevc_nvenc'
-    chosen_codec = 'vp9' if args.codec == 'auto' else args.codec
-    for binary in candidates:
-        if encoder_available(binary, chosen_codec):
-            return binary, chosen_codec
-    raise RuntimeError(f'FFmpeg encoder {chosen_codec} is not available. '
-                       'For hevc_nvenc, install an FFmpeg build with NVENC and a '
-                       'compatible NVIDIA GPU, or use --codec vp9.')
+def decoder_options(ffmpeg, source):
+    probe = Path(ffmpeg).with_name('ffprobe' + Path(ffmpeg).suffix)
+    codec = subprocess.check_output(
+        [str(probe), '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+         'stream=codec_name', '-of', 'csv=p=0', str(source)], text=True).strip()
+    if codec not in {'h264', 'hevc', 'av1', 'vp9', 'vp8', 'mpeg2video', 'mpeg4', 'mjpeg', 'vc1'}:
+        raise RuntimeError(f'No supported NVIDIA decoder for {codec}')
+    # CUVID always uses NVDEC and returns host frames for the RGB pipe.
+    return ['-c:v', codec + '_cuvid', '-gpu', '0']
 
 
 def safe_fps(fps: float) -> str:
@@ -207,35 +47,6 @@ def even(value: float) -> int:
 def target_dimensions(width: int, height: int, long_edge: int) -> tuple[int, int]:
     factor = long_edge / max(width, height)
     return even(width * factor), even(height * factor)
-
-
-def gpu_batch(executable: Path, models: Path, source: Path, output: Path,
-              model: str, tile: int, gpu_id: int | None, jobs: str) -> None:
-    attempts = [(tile, jobs)]
-    for reduced in (256, 128, 64, 32):
-        if tile == 0 or reduced < tile:
-            attempts.append((reduced, '1:1:1'))
-    last_error = ''
-    for tilesize, threadcount in attempts:
-        for old in output.glob('*'):
-            if old.is_file():
-                old.unlink()
-        cmd = [str(executable), '-i', str(source), '-o', str(output),
-               '-m', str(models), '-n', model, '-s', '4',
-               '-t', str(tilesize), '-j', threadcount, '-f', 'png']
-        if gpu_id is not None:
-            cmd.extend(['-g', str(gpu_id)])
-        result = subprocess.run(cmd, cwd=str(executable.parent),
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, errors='replace')
-        wanted = sorted(source.glob('*.png'))
-        if result.returncode == 0 and wanted and all(
-                (output / p.name).is_file() and (output / p.name).stat().st_size > 0
-                for p in wanted):
-            return
-        last_error = result.stdout[-2400:]
-        say(f'[GPU] Retrying with tile size {tilesize} in case of low memory...')
-    raise RuntimeError('NCNN Vulkan failed for every tile size.\n' + last_error)
 
 
 def read_tail(path: Path, maxlen=5000) -> str:
@@ -261,16 +72,11 @@ def fps_fraction(fps: str) -> float:
 
 
 def load_probe(ffmpeg: str, source: Path, fps_override: str | None):
-    import imageio_ffmpeg
-    reader = imageio_ffmpeg.read_frames(str(source), pix_fmt='rgb24')
-    try:
-        info = next(reader)
-    finally:
-        reader.close()
+    options = decoder_options(ffmpeg, source)
     # Probe the actual autorotated decoded frame, not the coded dimensions.
     # Phone MOV/MP4 files often store portrait orientation as display metadata.
     probe = subprocess.run(
-        [ffmpeg, '-nostdin', '-hide_banner', '-i', str(source),
+        [ffmpeg, '-nostdin', '-hide_banner', *options, '-i', str(source),
          '-map', '0:v:0', '-an', '-frames:v', '1', '-vf', 'showinfo',
          '-f', 'null', '-'],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -281,14 +87,16 @@ def load_probe(ffmpeg: str, source: Path, fps_override: str | None):
     width, height = map(int, match.groups())
     if width <= 0 or height <= 0:
         raise RuntimeError('Invalid video dimensions.')
-    duration = float(info.get('duration') or 0)
+    stamp = re.search(r'Duration: (\d+):(\d+):([\d.]+)', probe.stderr)
+    duration = sum(float(n)*unit for n, unit in zip(stamp.groups(), (3600, 60, 1))) if stamp else 0
     if fps_override:
         fr = fractions.Fraction(fps_override)
         if fr <= 0 or fr > 240:
             raise ValueError('--fps must be between 0 and 240.')
         fps = str(fr)
     else:
-        source_fps = float(info.get('fps') or 0)
+        match = re.search(r'Video:.*?([\d.]+) fps', probe.stderr)
+        source_fps = float(match[1]) if match else 0
         if not 0 < source_fps <= 240:
             raise RuntimeError('Unknown frame rate. Pass --fps 25 for example.')
         fps = safe_fps(source_fps)
@@ -298,7 +106,8 @@ def load_probe(ffmpeg: str, source: Path, fps_override: str | None):
 def start_decoder(ffmpeg: str, source: Path, fps: str, workdir: Path):
     # The fps filter produces constant-frame-rate video BEFORE splitting into chunks.
     # Chunks are then cut by frame count, never by approximate -ss seeks.
-    cmd = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-i',
+    cmd = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror',
+           *decoder_options(ffmpeg, source), '-i',
            str(source), '-map', '0:v:0', '-an', '-sn', '-vf', f'fps={fps}',
            '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
     logfile = open(workdir / 'decoder.log', 'wb')
@@ -326,39 +135,27 @@ def read_frame(stream, bytecount: int) -> bytes | None:
     return b''.join(blocks)
 
 
-def encoder_opts(codec: str, quality: int, speed: int, threads: int) -> list[str]:
-    if codec == 'vp9':
-        return ['-c:v', 'libvpx-vp9', '-deadline', 'good', '-cpu-used', str(speed),
-                '-row-mt', '1', '-tile-columns', '3', '-threads', str(threads),
-                '-lag-in-frames', '0', '-b:v', '0', '-crf', str(quality)]
-    if codec == 'hevc_nvenc':
-        return ['-c:v', 'hevc_nvenc', '-preset', 'p4', '-tune', 'hq',
-                '-rc', 'vbr', '-cq', str(min(quality, 51)), '-b:v', '0']
-    if codec == 'ffv1':
-        return ['-c:v', 'ffv1', '-level', '3', '-slices', '16', '-slicecrc', '0',
-                '-threads', str(threads)]
-    raise RuntimeError(f'Invalid codec: {codec}')
-
-
-def encode_one(ffmpeg: str, input_dir: Path, destination: Path,
-               fps: str, width: int, height: int, codec: str,
-               quality: int, speed: int, threads: int, frame_count: int,
-               log_file: Path) -> None:
+def encode_one(job, destination):
+    args = job['args']
     partial = destination.with_suffix('.part.mkv')
-    partial.unlink(missing_ok=True)
-    vf = f'scale={width}:{height}:flags=lanczos,setsar=1,'
-    vf += 'format=yuv444p' if codec == 'ffv1' else 'format=yuv420p'
-    cmd = [ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'warning', '-y',
-           '-framerate', fps, '-start_number', '0', '-i',
-           str(input_dir / '%06d.png'), '-frames:v', str(frame_count),
-           '-an', '-vf', vf, *encoder_opts(codec, quality, speed, threads),
-           '-f', 'matroska', str(partial)]
+    log = job['folder'] / 'encode.log'
+    width, height = job['target']
+    preset = f'p{7 - args.encoder_speed}'
+    cmd = [job['ffmpeg'], '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+           '-f', 'rawvideo', '-pix_fmt', 'rgb0', '-video_size', f'{width}x{height}',
+           '-framerate', job['fps'], '-i', 'pipe:0', '-an', '-c:v', 'hevc_nvenc',
+           '-gpu', '0', '-preset', preset, '-tune', 'hq', '-rc', 'vbr',
+           '-cq', str(args.quality), '-b:v', '0', '-f', 'matroska', str(partial)]
     try:
-        with open(log_file, 'wb') as err:
-            result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=err,
-                                    stdin=subprocess.DEVNULL)
-        if result.returncode or not partial.is_file() or partial.stat().st_size < 200:
-            raise RuntimeError('Chunk encoding failed: ' + read_tail(log_file))
+        with log.open('wb') as err, subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=err) as proc:
+            try:
+                with proc.stdin:
+                    for data in job['data']:
+                        proc.stdin.write(job['gpu'].render(data, job['size'], job['target'], video=True))
+            except BrokenPipeError:
+                raise RuntimeError('NVENC failed: ' + read_tail(log)) from None
+            if proc.wait() or partial.stat().st_size < 200:
+                raise RuntimeError('NVENC failed: ' + read_tail(log))
         partial.replace(destination)
     finally:
         partial.unlink(missing_ok=True)
@@ -371,8 +168,6 @@ def write_json_atomic(path: Path, data) -> None:
 
 
 def process_chunk(job):
-    """Python thread: drives a GPU engine process and an FFmpeg encoder for one chunk."""
-    args = job['args']
     chunkid = job['index']
     folder = job['folder']
     count = job['frames']
@@ -380,20 +175,8 @@ def process_chunk(job):
     dest = segments / f'{chunkid:06d}.mkv'
     sidecar = segments / f'{chunkid:06d}.json'
     begun = time.perf_counter()
-    upscale_dir = folder / 'upscaled'
-    upscale_dir.mkdir(exist_ok=True)
     try:
-        if job['use_ai']:
-            gpu_batch(job['exe'], job['models'], folder / 'input', upscale_dir,
-                      args.model, args.tile, args.gpu, args.jobs)
-            frames_dir = upscale_dir
-        else:
-            frames_dir = folder / 'input'
-        encode_one(job['ffmpeg'], frames_dir, dest, job['fps'],
-                   job['width'], job['height'], job['codec'],
-                   args.quality, args.encoder_speed,
-                   job['per_worker_threads'], count,
-                   folder / 'encode.log')
+        encode_one(job, dest)
         write_json_atomic(sidecar, {'frames': count, 'seconds': time.perf_counter() - begun})
         return {'index': chunkid, 'frames': count, 'seconds': time.perf_counter() - begun}
     finally:
@@ -442,9 +225,6 @@ def concat_and_mux(ffmpeg: str, segments: Path, source: Path, final: Path,
 
 
 def run_smart(args):
-    from PIL import Image
-    import imageio_ffmpeg
-
     source = Path(args.video).expanduser().resolve()
     if not source.is_file():
         raise FileNotFoundError(f'Video not found: {source}')
@@ -455,30 +235,18 @@ def run_smart(args):
     if final == source:
         raise ValueError('The output file cannot replace the source file.')
     final.parent.mkdir(parents=True, exist_ok=True)
-    bundled = imageio_ffmpeg.get_ffmpeg_exe()
-    ffmpeg, codec = choose_ffmpeg(args, bundled)
+    gpu = Upscaler(args.model, args.tile, args.weights)
+    ffmpeg = shutil.which(args.ffmpeg or 'ffmpeg')
+    if not ffmpeg:
+        raise RuntimeError('Install FFmpeg and ffprobe with NVDEC and NVENC support.')
+    codec = 'hevc_nvenc'
     w, h, duration, fps = load_probe(ffmpeg, source, args.fps)
     fpfloat = fps_fraction(fps)
     target_w, target_h = target_dimensions(w, h, args.long_edge)
-    if codec == 'hevc_nvenc' and max(target_w, target_h) > 8192:
-        raise RuntimeError('The output exceeds the expected NVENC limit. '
-                           'Choose --codec vp9 or a lower resolution.')
-    if target_w * target_h > 150_000_000:
-        say('[WARNING] Very high resolution: disk, RAM and encoding cost will be large.')
-    if max(target_w, target_h) > 8192:
-        say('[WARNING] Above 8K: some encoders and players will refuse this video.')
-    use_ai = (max(target_w / w, target_h / h) > 1.0) and not args.cpu_only
-    if use_ai:
-        exe, models = engine_for(args.model, args.engine)
-        say(f'[GPU] NCNN Vulkan: {exe}')
-    else:
-        exe, models = None, None
-        say('[CPU] Lanczos resize only, no AI processing.')
     say(f'[VIDEO] {w}x{h} @ {fps} fps | metadata duration: {human(duration)}')
-    say(f'[OUTPUT] {target_w}x{target_h} | {codec} | workers={args.workers} '
+    say(f'[OUTPUT] {target_w}x{target_h} | {codec} | workers=1 '
         f'| {args.chunk_frames} frames/segment')
-    say('[METHOD] Constant-frame-rate decoder + exact-frame-count segments. '
-        'CPU extraction, GPU upscaling, encoding, video concat, audio copy.')
+    say('[METHOD] NVDEC / CUDA FP16 / HEVC NVENC')
     workdir = (Path(args.workdir).expanduser().resolve() if args.workdir
                else final.with_name(final.stem + '_work'))
     workdir.mkdir(parents=True, exist_ok=True)
@@ -493,9 +261,9 @@ def run_smart(args):
         'source_width': w, 'source_height': h,
         'width': target_w, 'height': target_h, 'codec': codec,
         'quality': args.quality, 'speed': args.encoder_speed,
-        'model': args.model, 'tile': args.tile, 'jobs': args.jobs,
-        'gpu': args.gpu, 'chunk_frames': args.chunk_frames,
-        'cpu_only': args.cpu_only, 'max_frames': args.max_frames,
+        'model': args.model, 'tile': args.tile, 'pipeline': 'cuda-v1',
+        'weights': hashlib.sha256(Path(args.weights).read_bytes()).hexdigest() if args.weights else None,
+        'chunk_frames': args.chunk_frames, 'max_frames': args.max_frames,
     }
     manifest = workdir / 'manifest.json'
     if manifest.exists():
@@ -509,7 +277,6 @@ def run_smart(args):
         if any(segments.glob('*.mkv')):
             raise RuntimeError('Work folder has segments but no manifest; refusing to reuse it.')
         write_json_atomic(manifest, signature)
-    per_worker_threads = max(1, args.threads // args.workers)
     total_guess = round(duration * fpfloat) if duration > 0 else None
     if args.max_frames:
         total_guess = min(total_guess, args.max_frames) if total_guess else args.max_frames
@@ -550,24 +317,22 @@ def run_smart(args):
             f'| elapsed {human(elapsed)}')
 
     def flush_one(pending: dict):
-        # At most 1 + workers segments in flight, which bounds temporary disk usage.
+        # Keep at most two raw segments in memory.
         first = next(iter(pending))
         future = pending.pop(first)
         record_result(future)
 
     try:
-        # Workers run external NCNN/FFmpeg processes, so the GIL is not a bottleneck.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as executor:
+        # Overlap decoding with a single resident CUDA model.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             pending = {}
             chunkid = 0
             while True:
-                while len(pending) >= args.workers + 1:
+                while len(pending) >= 2:
                     flush_one(pending)
                 folder = chunksroot / f'{chunkid:06d}'
-                input_dir = folder / 'input'
-                if input_dir.exists():
-                    shutil.rmtree(folder)
-                input_dir.mkdir(parents=True, exist_ok=True)
+                folder.mkdir(parents=True, exist_ok=True)
+                frames = []
                 count = 0
                 skip_existing = False
                 while count < args.chunk_frames:
@@ -581,9 +346,7 @@ def run_smart(args):
                     if not skip_existing and count == 0 and already_done(segments, chunkid, args.chunk_frames):
                         skip_existing = True
                     if not skip_existing:
-                        # PNG compress_level=1 is fast and lossless.
-                        Image.frombytes('RGB', (w, h), data).save(
-                            input_dir / f'{count:06d}.png', 'PNG', compress_level=1)
+                        frames.append(data)
                     count += 1
                     frames_seen += 1
                 if count == 0:
@@ -601,9 +364,8 @@ def run_smart(args):
                 else:
                     job = {'args': args, 'index': chunkid, 'folder': folder,
                            'frames': count, 'segments': segments, 'ffmpeg': ffmpeg,
-                           'fps': fps, 'width': target_w, 'height': target_h,
-                           'codec': codec, 'use_ai': use_ai, 'exe': exe,
-                           'models': models, 'per_worker_threads': per_worker_threads}
+                           'fps': fps, 'target': (target_w, target_h), 'size': (w, h),
+                           'data': frames, 'gpu': gpu}
                     pending[chunkid] = executor.submit(process_chunk, job)
                 chunkid += 1
                 if count < args.chunk_frames:
@@ -637,50 +399,35 @@ def run_smart(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Upscale videos to 16K with Real-ESRGAN on any Vulkan GPU: '
-                    'real ETA, resumable chunks, parallel workers and audio copy.')
+        description=__doc__)
     parser.add_argument('video', help='Source video: MP4, MKV, MOV...')
     parser.add_argument('--output', help='Final MKV file')
-    parser.add_argument('--long-edge', type=int, default=15360,
-                        help='Long edge in pixels (15360 = 16K, 7680 = 8K, 3840 = 4K)')
+    parser.add_argument('--long-edge', type=int, default=7680)
     parser.add_argument('--chunk-frames', type=int, default=12,
                         help='Frames per segment (default 12; increase with fast SSD and enough RAM)')
-    parser.add_argument('--workers', type=int, default=1,
-                        help='Parallel GPU/encoder workers (1 is safe; try 2)')
     parser.add_argument('--fps', help='Force the frame rate, e.g. 25 or 30000/1001')
     parser.add_argument('--max-frames', type=int, help='Test on N frames; audio is truncated')
     parser.add_argument('--workdir', help='Work folder for resume and cache')
     parser.add_argument('--keep-work', action='store_true', help='Keep reusable segments')
     parser.add_argument('--model', choices=MODELS, default='realesrgan-x4plus')
     parser.add_argument('--tile', type=int, default=0)
-    parser.add_argument('--jobs', default='2:2:2', help='NCNN threads load:proc:save')
-    parser.add_argument('--gpu', type=int, default=None)
-    parser.add_argument('--engine', help='Path to an installed official NCNN engine')
-    parser.add_argument('--codec', choices=['auto', 'vp9', 'hevc_nvenc', 'ffv1'], default='auto')
+    parser.add_argument('--weights', help='Local x4 Real-ESRGAN .pth')
     parser.add_argument('--ffmpeg', help='Path to an FFmpeg executable (for example with NVENC)')
     parser.add_argument('--quality', type=int, default=27)
     parser.add_argument('--encoder-speed', type=int, default=5)
-    parser.add_argument('--threads', type=int, default=min(os.cpu_count() or 8, 16))
-    parser.add_argument('--cpu-only', action='store_true', help='No AI: plain Lanczos on CPU')
     args = parser.parse_args()
-    if not 128 <= args.long_edge <= 16384:
-        parser.error('--long-edge must be between 128 and 16384.')
+    if not 128 <= args.long_edge <= 8192:
+        parser.error('--long-edge must be between 128 and 8192.')
     if not 1 <= args.chunk_frames <= 240:
         parser.error('--chunk-frames must be between 1 and 240.')
-    if not 1 <= args.workers <= 4:
-        parser.error('--workers must be between 1 and 4.')
     if args.tile not in (0,) and args.tile < 32:
         parser.error('--tile must be 0 or at least 32.')
     if args.max_frames is not None and args.max_frames < 1:
         parser.error('--max-frames must be positive.')
-    if not 0 <= args.quality <= 63:
-        parser.error('--quality must be between 0 and 63.')
+    if not 0 <= args.quality <= 51:
+        parser.error('--quality must be between 0 and 51.')
     if args.encoder_speed not in range(0, 6):
         parser.error('--encoder-speed must be between 0 and 5.')
-    if args.threads < 1:
-        parser.error('--threads must be positive.')
-    if not bootstrap(sys.argv[1:]):
-        return
     run_smart(args)
 
 
