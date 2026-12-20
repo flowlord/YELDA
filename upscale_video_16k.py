@@ -36,7 +36,7 @@ def decoder_options(ffmpeg, source):
 def safe_fps(fps: float) -> str:
     for numerator, denominator in ((24000, 1001), (30000, 1001), (60000, 1001),
                                    (120000, 1001)):
-        if abs(fps - numerator / denominator) < 0.025:
+        if abs(fps - numerator / denominator) < 0.005:  # Allow two-decimal rounding without matching exact 24 fps.
             return f'{numerator}/{denominator}'
     return f'{fps:.6f}'
 
