@@ -33,7 +33,7 @@ Most AI upscalers need a CUDA-only stack, a multi-gigabyte PyTorch install, or a
 | | Image upscaler (`upscale_image_16k.py`) | Video upscaler (`upscale_video_16k.py`) |
 |---|---|---|
 | AI super-resolution (Real-ESRGAN x4) | Yes | Yes, one neural pass per frame |
-| Targets: 4K, 8K, 16K, or any long edge | Yes | Yes |
+| Targets: 720p, 1080p, 4K, 8K, 16K, or any long edge | Yes | Yes |
 | Multiple models (photos, anime, animation) | Yes | Yes |
 | Two-pass upscale for extra detail | Yes (`--passes 2`) | Not needed for video |
 | CPU-only Lanczos fallback | Yes (`--cpu-fallback`) | Yes (`--cpu-only`) |
@@ -48,7 +48,7 @@ Most AI upscalers need a CUDA-only stack, a multi-gigabyte PyTorch install, or a
 
 Run `python yelda_gui.py` (Windows: `py -3.11 yelda_gui.py`). Tkinter is included with standard Windows Python; Linux may require python3-tk.
 
-Choose Image or Video, browse for a local file, select 4K / 8K / 16K and a processing preset, then click Start upscale. No cloud upload is performed. Output is saved beside the source as PNG or MKV without overwriting existing files.
+Choose Image or Video, browse for a local file, select 720p / 1080p (default) / 4K / 8K / 16K and a processing preset, then click Start upscale. No cloud upload is performed. Output is saved beside the source as PNG or MKV without overwriting existing files.
 
 Portrait 9:16 targets are 2160x3840, 4320x7680 and 8640x15360. Other aspect ratios are preserved. Video probing follows FFmpeg's decoded rotation metadata.
 
@@ -111,7 +111,7 @@ python upscale_video_16k.py movie.mp4 --workdir D:/yelda_work --keep-work
 
 | Option | Default | What it does |
 |---|---|---|
-| `--long-edge` | `15360` | Long edge in pixels. `15360` = 16K, `7680` = 8K, `3840` = 4K |
+| `--long-edge` | `15360` | Long edge in pixels. `1280` = 720p, `1920` = 1080p, `15360` = 16K, `7680` = 8K, `3840` = 4K |
 | `--model` | `realesrgan-x4plus` | `realesr-animevideov3` for video, `realesrgan-x4plus-anime` for drawings |
 | `--workers` | `1` | Parallel GPU/encoder workers in the video upscaler (1 to 4) |
 | `--chunk-frames` | `12` | Frames per segment. Larger is faster with enough RAM and disk |
