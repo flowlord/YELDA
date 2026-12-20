@@ -36,8 +36,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("YELDA | AI Upscaler")
-        root.geometry("660x580")
-        root.minsize(540, 500)
+        root.geometry("710x680")
         self.kind = tk.StringVar(value="Video")
         self.source = tk.StringVar()
         self.resolution = tk.StringVar(value="1080p")
@@ -48,46 +47,113 @@ class App:
         self.running = False
         self.output = None
         self.controls = []
-        panel = ttk.Frame(root, padding=24)
+        bg, surface, ink, muted, accent = "#151419", "#29272f", "#faf7fb", "#bcb7c5", "#ffabc1"
+        root.configure(bg=bg)
+        style = ttk.Style(root)
+        style.theme_use("clam")
+        font = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+        style.configure(".", font=(font, 10), background=bg, foreground=ink)
+        style.configure("Muted.TLabel", foreground=muted)
+        for name in ("TButton", "Choice.TRadiobutton"):
+            style.configure(name, background=surface, foreground=ink, padding=(9, 8),
+                            borderwidth=0, anchor="center", focuscolor=accent)
+            style.map(name, background=[("disabled", "#222127"), ("selected", accent),
+                                        ("active", "#413943")],
+                      foreground=[("disabled", muted), ("selected", bg)])
+        style.layout("Choice.TRadiobutton", style.layout("TButton"))
+        style.configure("Primary.TButton", background=accent, foreground=bg,
+                        font=(font, 11, "bold"), padding=10)
+        style.map("Primary.TButton", background=[("disabled", surface), ("active", "#ffcada")],
+                  foreground=[("disabled", muted)])
+        style.configure("Horizontal.TProgressbar", background=accent, troughcolor=surface,
+                        bordercolor=bg, lightcolor=accent, darkcolor=accent, thickness=5)
+        panel = ttk.Frame(root, padding=(26, 18))
         panel.pack(fill="both", expand=True)
-        ttk.Label(panel, text="YELDA", font=("TkDefaultFont", 26, "bold")).pack(anchor="w")
-        ttk.Label(panel, text="Local AI upscaling · Landscape & portrait").pack(anchor="w", pady=(0, 16))
-        for label, variable, values in [
-            ("Media", self.kind, ("Image", "Video")),
-            ("Resolution · longest edge", self.resolution, tuple(RESOLUTIONS)),
-            ("Processing", self.mode, ("Fast", "Balanced", "Quality", "CPU (no AI)"))
+
+        def row(gap=0):
+            frame = ttk.Frame(panel)
+            frame.pack(fill="x", pady=(gap, 0))
+            return frame
+
+        def button(parent, title, action):
+            widget = ttk.Button(parent, text=title, command=action, cursor="hand2")
+            self.controls.append(widget)
+            return widget
+
+        header = row()
+        ttk.Label(header, text="YELDA", font=(font, 21, "bold")).pack(side="left")
+        ttk.Label(header, text="Local upscaler", style="Muted.TLabel").pack(side="right")
+        self.summary = tk.StringVar()
+        self.description = tk.StringVar()
+        self.filename = tk.StringVar()
+        for title, variable, values, hint in [
+            ("Source", self.kind, ("Video", "Image"), None),
+            ("Resolution", self.resolution, tuple(RESOLUTIONS), self.summary),
+            ("Processing", self.mode, ("Fast", "Balanced", "Quality", "CPU (no AI)"), self.description)
         ]:
-            ttk.Label(panel, text=label).pack(anchor="w")
-            row = ttk.Frame(panel)
-            row.pack(fill="x", pady=(4, 10))
-            for value in values:
-                button = ttk.Radiobutton(row, text=value, value=value, variable=variable,
-                    command=self.change_kind if variable is self.kind else None)
-                button.pack(side="left", padx=(0, 12))
-                self.controls.append(button)
-        row = ttk.Frame(panel)
-        row.pack(fill="x", pady=6)
-        ttk.Entry(row, textvariable=self.source, state="readonly").pack(side="left", fill="x", expand=True)
-        browse = ttk.Button(row, text="Upload / Browse", command=self.browse)
-        browse.pack(side="left", padx=(8, 0))
-        self.controls.append(browse)
-        engine = ttk.Button(panel, text="Optional: select installed AI engine", command=self.choose_engine)
-        engine.pack(anchor="w")
-        self.controls.append(engine)
-        self.start = ttk.Button(panel, text="Start upscale", command=self.run)
-        self.start.pack(fill="x", pady=10)
-        self.controls.append(self.start)
-        self.progress = ttk.Progressbar(panel, mode="indeterminate")
+            heading = row(14)
+            ttk.Label(heading, text=title, font=(font, 10, "bold")).pack(side="left")
+            if hint is not None:
+                ttk.Label(heading, textvariable=hint, style="Muted.TLabel").pack(side="right")
+            choices = row(5)
+            for i, value in enumerate(values):
+                choices.columnconfigure(i, weight=1, uniform="option")
+                option = ttk.Radiobutton(choices, text=value, value=value, variable=variable,
+                    style="Choice.TRadiobutton", cursor="hand2")
+                option.grid(row=0, column=i, sticky="ew", padx=(0 if not i else 5, 0))
+                self.controls.append(option)
+            if variable is self.kind:
+                source_row = row(7)
+                button(source_row, "Browse…", self.browse).pack(side="right")
+                ttk.Label(source_row, textvariable=self.filename, width=1, anchor="w",
+                          style="Muted.TLabel").pack(side="left", fill="x", expand=True)
+        actions = row(16)
+        self.engine_button = button(actions, "AI engine…", self.choose_engine)
+        self.engine_button.pack(side="left", fill="y", padx=(0, 8))
+        self.start = button(actions, "Start upscale", self.run)
+        self.start.configure(style="Primary.TButton")
+        self.start.pack(fill="x", expand=True)
+        self.progress = ttk.Progressbar(row(12), mode="indeterminate")
         self.progress.pack(fill="x")
-        ttk.Label(panel, textvariable=self.status, wraplength=560).pack(anchor="w", pady=6)
-        self.log = tk.Text(panel, height=6, wrap="word", state="disabled")
-        self.log.pack(fill="both", expand=True)
-        self.open = ttk.Button(panel, text="Open output folder", command=self.open_folder, state="disabled")
-        self.open.pack(anchor="e", pady=(8, 0))
+        ttk.Label(row(7), textvariable=self.status, width=1).pack(fill="x")
+        footer = row(10)
+        ttk.Label(footer, text="Activity", style="Muted.TLabel").pack(side="left")
+        self.open = ttk.Button(footer, text="Open output folder", command=self.open_folder, state="disabled")
+        self.open.pack(side="right")
+        self.log = tk.Text(panel, height=3, wrap="word", state="disabled", bg=surface, fg=muted,
+                           relief="flat", padx=10, pady=7, font=("TkFixedFont", 9))
+        self.log.pack(fill="both", expand=True, pady=(6, 0))
+        self.previous_kind = self.kind.get()
+        self.kind.trace_add("write", self.change_kind)
+        for var in (self.source, self.resolution, self.mode, self.engine):
+            var.trace_add("write", self.refresh)
+        self.refresh()
+        root.update_idletasks()
+        root.minsize(max(590, panel.winfo_reqwidth()), panel.winfo_reqheight())
+        root.bind("<Control-o>", lambda e: self.browse() if not self.running else None)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.poll)
 
-    def change_kind(self):
+    def refresh(self, *_):
+        edge = RESOLUTIONS[self.resolution.get()]
+        ext = "MKV" if self.kind.get() == "Video" else "PNG"
+        self.summary.set(f"{ext}  ·  {edge:,} px longest edge")
+        self.description.set({"Fast": "Shorter processing time", "Balanced": "Speed and detail",
+                              "Quality": "More detail, longer export", "CPU (no AI)": "Standard resizing"}[self.mode.get()])
+        name = Path(self.source.get()).name
+        self.filename.set((name if len(name) <= 46 else name[:20] + "…" + name[-22:]) or "Choose a local file  ·  Ctrl+O")
+        self.start.configure(text=f"Start upscale  ·  {self.resolution.get()}",
+                             state="normal" if name and not self.running else "disabled")
+        self.engine_button.configure(text="Change engine…" if self.engine.get() else "AI engine…",
+            state="disabled" if self.running or self.mode.get() == "CPU (no AI)" else "normal")
+        if not self.running:
+            self.progress.configure(value=0)
+            self.status.set("Saved next to the original file." if name else "Select a file to begin.")
+
+    def change_kind(self, *_):
+        if self.previous_kind == self.kind.get():
+            return
+        self.previous_kind = self.kind.get()
         self.source.set("")
 
     def browse(self):
@@ -115,13 +181,14 @@ class App:
         while output.exists():
             output = source.with_name(source.stem + "_YELDA_" + resolution + "_" + str(index) + suffix)
             index += 1
-        cmd = build_command(self.kind.get(), source, output, resolution, self.mode.get(), self.engine.get())
+        cmd = build_command(self.kind.get(), source, output, resolution, self.mode.get(), "" if self.mode.get() == "CPU (no AI)" else self.engine.get())
         self.output = output
         self.running = True
         for control in self.controls:
             control.configure(state="disabled")
         self.open.configure(state="disabled")
         self.status.set("Preparing engine and processing...")
+        self.progress.configure(mode="indeterminate", value=0)
         self.progress.start(12)
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
@@ -154,13 +221,25 @@ class App:
                 self.log.insert("end", value.rstrip() + "\n")
                 self.log.see("end")
                 self.log.configure(state="disabled")
-                self.status.set(value.strip()[:240])
+                if value.startswith("[PROGRESS] "):
+                    parts = value[len("[PROGRESS] "):].strip().split(" | ")
+                    try:
+                        percent = float(parts[0].rstrip("%"))
+                    except ValueError:
+                        pass
+                    else:
+                        self.progress.stop()
+                        self.progress.configure(mode="determinate", value=percent)
+                    self.status.set("  ·  ".join(parts[:4]))
+
             else:
                 self.running = False
                 self.progress.stop()
                 for control in self.controls:
                     control.configure(state="normal")
+                self.refresh()
                 if value == 0 and self.output.is_file() and self.output.stat().st_size:
+                    self.progress.configure(mode="determinate", value=100)
                     self.status.set("Completed: " + self.output.name)
                     self.open.configure(state="normal")
                 else:
