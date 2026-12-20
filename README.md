@@ -1,6 +1,8 @@
 # YELDA Super GUI
 
-Branche NVIDIA pour une RTX A4500 ou une carte compatible CUDA FP16, NVDEC et NVENC HEVC. Les images sortent en PNG jusqu’à 16K dans l’interface. Les vidéos sortent en MKV HEVC 4K ou 8K avec copie audio, ou en 16K expérimental sur quatre pistes. La limite NVENC est de 8192 pixels par axe sur la carte ciblée. Le pilote peut imposer d’autres limites.
+Branche NVIDIA pour une RTX A4500 ou une carte compatible CUDA FP16, NVDEC et NVENC HEVC. Les images sortent en PNG jusqu’à 16K dans l’interface. Les vidéos sortent en MKV HEVC 720p, 1080p (par défaut), 4K ou 8K avec copie audio, ou en 16K expérimental sur quatre pistes. La limite NVENC est de 8192 pixels par axe sur la carte ciblée. Le pilote peut imposer d’autres limites.
+
+720p et 1080p fixent le côté le plus long à 1280 et 1920 pixels. En vertical 9:16, les sorties mesurent 720 × 1280 et 1080 × 1920.
 
 ## Installation Windows
 
