@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 ROOT = Path(__file__).resolve().parent
-RESOLUTIONS = {"4K": 3840, "8K": 7680, "16K": 15360}
+RESOLUTIONS = {"720p": 1280, "1080p": 1920, "4K": 3840, "8K": 7680, "16K": 15360}
 
 
 def build_command(kind, source, output, resolution, mode, engine=""):
@@ -40,7 +40,7 @@ class App:
         root.minsize(540, 500)
         self.kind = tk.StringVar(value="Video")
         self.source = tk.StringVar()
-        self.resolution = tk.StringVar(value="4K")
+        self.resolution = tk.StringVar(value="1080p")
         self.mode = tk.StringVar(value="Balanced")
         self.engine = tk.StringVar()
         self.status = tk.StringVar(value="Choose a local file.")
