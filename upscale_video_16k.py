@@ -176,13 +176,28 @@ def choose_ffmpeg(args, bundled: str) -> tuple[str, str]:
     else:
         local = shutil.which('ffmpeg')
         candidates = ([local] if local else []) + [bundled]
-    nvidia_smi = shutil.which('nvidia-smi')
-    nvidia_detected = bool(nvidia_smi and subprocess.run(
-        [nvidia_smi, '-L'], capture_output=True, timeout=10).returncode == 0)
-    if args.codec == 'auto' and args.long_edge <= 8192 and nvidia_detected:
-        for binary in candidates:
-            if encoder_available(binary, 'hevc_nvenc'):
-                return binary, 'hevc_nvenc'
+    if args.codec == 'hevc_nvenc' or (args.codec == 'auto' and args.long_edge <= 8192):
+        for binary in dict.fromkeys(candidates):
+            if not encoder_available(binary, 'hevc_nvenc'):
+                continue
+            # A listed encoder can still require a newer NVENC API than the driver.
+            cmd = [binary, '-nostdin', '-hide_banner', '-loglevel', 'error',
+                   '-f', 'lavfi', '-i', 'color=black:s=320x240:r=24',
+                   '-frames:v', '1', '-vf', 'format=yuv420p',
+                   *encoder_opts('hevc_nvenc', args.quality, args.encoder_speed, 1),
+                   '-f', 'null', '-']
+            try:
+                result = subprocess.run(cmd, capture_output=True, timeout=15)
+                if result.returncode == 0:
+                    return binary, 'hevc_nvenc'
+                reason = result.stderr.decode(errors='replace').strip().splitlines()
+                detail = reason[0] if reason else f'FFmpeg exit {result.returncode}'
+            except subprocess.TimeoutExpired:
+                detail = 'test timed out after 15 seconds'
+            say(f'[WARNING] NVENC test failed ({binary}): {detail}')
+        if args.codec == 'hevc_nvenc':
+            raise RuntimeError('NVENC unavailable. Use --codec auto or --codec vp9.')
+        say('[VIDEO] NVENC unavailable. Trying CPU encoding (VP9).')
     chosen_codec = 'vp9' if args.codec == 'auto' else args.codec
     for binary in candidates:
         if encoder_available(binary, chosen_codec):
